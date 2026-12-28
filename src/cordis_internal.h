@@ -139,6 +139,7 @@ struct cordis_fiber {
     cordis_ctx_t *ctx;
     cordis_fiber_t *parent;
     cordis_runtime_t *runtime;
+    cordis_effect_t *parent_effect; /* the "ctx.use()" effect owned by the parent fiber */
     uint64_t id;
     cordis_fiber_state_t state;
     bool disposed;

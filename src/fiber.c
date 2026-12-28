@@ -639,10 +639,9 @@ static const char *child_dispose_cleanup(void *data) {
 
 static int child_effect_setup(cordis_ctx_t *ctx, cordis_effect_t *effect, void *userdata) {
     cordis_fiber_t *fiber = (cordis_fiber_t *)userdata;
-    cordis_ctx_t *cleanup_ctx = fiber->parent ? fiber->parent->ctx : ctx;
     (void)ctx;
+    fiber->parent_effect = effect;
     return cordis_effect_add(effect, (cordis_cleanup_t){ child_dispose_cleanup, fiber });
-    (void)cleanup_ctx;
 }
 
 int fiber_spawn(cordis_ctx_t *ctx, cordis_runtime_t *runtime, cordis_value_t raw_config,
@@ -659,7 +658,7 @@ int fiber_spawn(cordis_ctx_t *ctx, cordis_runtime_t *runtime, cordis_value_t raw
         return CORDIS_ERR_INVALID;
     }
     if (!ctx->fiber || !cordis_fiber_is_live(ctx->fiber)) {
-        app_error_set(app, CORDIS_ERR_NOT_LIVE, "cannot use a component on an inactive fiber");
+        app_error_set(app, CORDIS_ERR_NOT_LIVE, "fiber is not live");
         return CORDIS_ERR_NOT_LIVE;
     }
     app_error_clear(app);
@@ -765,6 +764,12 @@ int cordis_fiber_dispose(cordis_fiber_t *fiber) {
     if (!fiber->parent) return root_restart(app);
     if (fiber->disposed) return CORDIS_OK;
     fiber->disposed = true;
+    /* Like TS, fiber.dispose is the parent's "ctx.use()" effect disposer, so detach it from the parent. */
+    if (fiber->parent_effect) {
+        cordis_effect_t *parent_effect = fiber->parent_effect;
+        fiber->parent_effect = NULL;
+        (void)effect_dispose_internal(parent_effect);
+    }
     if (fiber->runtime) {
         cordis_runtime_t *runtime = fiber->runtime;
         runtime_remove_fiber(runtime, fiber);

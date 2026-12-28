@@ -621,6 +621,11 @@ int cordis_ctx_use(cordis_ctx_t *ctx, const cordis_component_t *component, cordi
         app_error_set(ctx->app, CORDIS_ERR_INVALID, "invalid component, expect an apply function");
         return CORDIS_ERR_INVALID;
     }
+    /* Match the TS order: validate the component, then require a live fiber before registering a runtime. */
+    if (!ctx->fiber || !cordis_fiber_is_live(ctx->fiber)) {
+        app_error_set(ctx->app, CORDIS_ERR_NOT_LIVE, "fiber is not live");
+        return CORDIS_ERR_NOT_LIVE;
+    }
     if (!runtime) {
         rc = registry_create_runtime(ctx->app, &resolved, &runtime);
         if (rc != CORDIS_OK) return rc;
