@@ -26,6 +26,7 @@ typedef struct cordis_event_emitter cordis_event_emitter_t;
 typedef struct cordis_event cordis_event_t;
 typedef struct cordis_effect cordis_effect_t;
 typedef struct cordis_inject_entry cordis_inject_entry_t;
+typedef struct cordis_runtime cordis_runtime_t;
 
 /* ------------------------------------------------------------------------- */
 /* Errors and values                                                          */
@@ -192,6 +193,10 @@ CORDIS_API int cordis_effect(cordis_ctx_t *ctx, cordis_effect_setup_fn setup, vo
 CORDIS_API int cordis_effect_add(cordis_effect_t *effect, cordis_cleanup_t cleanup);
 CORDIS_API int cordis_effect_dispose(cordis_disposer_t *disposer);
 CORDIS_API bool cordis_effect_is_disposed(const cordis_effect_t *effect);
+/* Diagnostic label of an effect (effect-disposer equivalent of getEffects()). */
+CORDIS_API const char *cordis_effect_label(const cordis_effect_t *effect);
+/* Detach an effect disposer from its fiber's automatic disposal; the caller stays responsible. */
+CORDIS_API int cordis_effect_leak(cordis_fiber_t *fiber, const cordis_disposer_t *disposer);
 
 /* ------------------------------------------------------------------------- */
 /* Fibers                                                                     */
@@ -222,6 +227,10 @@ CORDIS_API const char *cordis_fiber_missing(const cordis_fiber_t *fiber);
 CORDIS_API cordis_value_t cordis_fiber_config(const cordis_fiber_t *fiber);
 CORDIS_API cordis_value_t cordis_fiber_raw_config(const cordis_fiber_t *fiber);
 CORDIS_API const cordis_inject_entry_t *cordis_fiber_inject(const cordis_fiber_t *fiber, size_t *out_count);
+/* Effects currently registered on the fiber, in registration order (getEffects()). */
+CORDIS_API size_t cordis_fiber_effect_count(const cordis_fiber_t *fiber);
+CORDIS_API cordis_effect_t *cordis_fiber_effect(const cordis_fiber_t *fiber, size_t index);
+CORDIS_API cordis_runtime_t *cordis_fiber_runtime(const cordis_fiber_t *fiber);
 
 CORDIS_API int cordis_fiber_update(cordis_fiber_t *fiber, cordis_value_t raw_config);
 CORDIS_API int cordis_fiber_set_inject(cordis_fiber_t *fiber, const char *const *names, size_t count);
@@ -276,6 +285,14 @@ CORDIS_API int cordis_ctx_inject(cordis_ctx_t *ctx, const cordis_inject_entry_t 
     cordis_apply_fn apply, void *userdata, const char *name, cordis_value_t config, cordis_fiber_t **out_fiber);
 CORDIS_API int cordis_registry_replace(cordis_ctx_t *ctx, const cordis_component_t *old_component,
     const cordis_component_t *new_component, size_t *out_replaced);
+/* Component registry queries (equivalent to ctx[Context.components].get/has/keys/values). */
+CORDIS_API cordis_runtime_t *cordis_registry_get(const cordis_ctx_t *ctx, const cordis_component_t *component);
+CORDIS_API bool cordis_registry_has(const cordis_ctx_t *ctx, const cordis_component_t *component);
+CORDIS_API size_t cordis_registry_count(const cordis_ctx_t *ctx);
+CORDIS_API cordis_runtime_t *cordis_registry_at(const cordis_ctx_t *ctx, size_t index);
+CORDIS_API const char *cordis_runtime_name(const cordis_runtime_t *runtime);
+CORDIS_API size_t cordis_runtime_fiber_count(const cordis_runtime_t *runtime);
+CORDIS_API cordis_fiber_t *cordis_runtime_fiber(const cordis_runtime_t *runtime, size_t index);
 CORDIS_API int cordis_registry_on(cordis_ctx_t *ctx, const char *event, cordis_listener_fn listener,
     void *userdata, const cordis_event_options_t *options, cordis_disposer_t *out_disposer);
 

@@ -159,11 +159,23 @@ static int listener_setup_ex(cordis_ctx_t *ctx, cordis_effect_t *effect, void *u
     return rc;
 }
 
+/* Prefix of the default effect labels, mirroring the EventEmitter hosts of the TS core:
+   the global emitter is "ctx", the registry emitter merges the former components and
+   services registries (component events use ctx[Context.components], service events
+   ctx[Context.services]). */
+static const char *emitter_label_prefix(const cordis_event_emitter_t *emitter, const char *name) {
+    if (!emitter || !emitter->registry) return "ctx";
+    if (name && (strcmp(name, "service") == 0 || strcmp(name, "get") == 0 || strcmp(name, "set") == 0)) {
+        return "ctx[Context.services]";
+    }
+    return "ctx[Context.components]";
+}
+
 int events_on_owned(cordis_event_emitter_t *emitter, cordis_ctx_t *owner, const char *name,
     cordis_listener_fn listener, void *userdata, const cordis_event_options_t *options, bool once,
     cordis_disposer_t *out_disposer) {
     listener_binding_ex_t *binding;
-    const char *label = (options && options->label) ? options->label : (once ? "events.once()" : "events.on()");
+    const char *label;
     int rc;
     if (!emitter || !emitter->app || !owner || !name || !listener) return CORDIS_ERR_INVALID;
     if (!owner->fiber || !cordis_fiber_is_live(owner->fiber)) {
@@ -180,9 +192,55 @@ int events_on_owned(cordis_event_emitter_t *emitter, cordis_ctx_t *owner, const 
     binding->base.once = once;
     binding->base.global = options ? options->global : false;
     binding->prepend = options ? options->prepend : false;
+    if (options && options->label) {
+        label = options->label;
+    } else {
+        /* once() registers through on() in TS, so both default to `<prefix>.on("<name>")`. */
+        label = app_format(emitter->app, "%s.on(\"%s\")", emitter_label_prefix(emitter, name), name);
+        if (!label) return CORDIS_ERR_NOMEM;
+    }
     rc = cordis_effect(owner, listener_setup_ex, binding, label, out_disposer);
     if (rc != CORDIS_OK) return rc;
     return CORDIS_OK;
+}
+
+/* Deprecated internal/* events forwarded to the host that dispatches them
+   (mirrors forwardInternal() in the TS core). */
+static const char *forwarded_event_name(const char *name) {
+    static const struct { const char *from; const char *to; } map[] = {
+        { "internal/update", "update" },
+        { "internal/fiber", "fiber" },
+        { "internal/replace", "replace" },
+        { "internal/status", "status" },
+        { "internal/service", "service" },
+        { "internal/get", "get" },
+        { "internal/set", "set" }
+    };
+    size_t i;
+    if (!name) return NULL;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (strcmp(name, map[i].from) == 0) return map[i].to;
+    }
+    return NULL;
+}
+
+int events_forward_on(cordis_app_t *app, cordis_ctx_t *owner, const char *name, cordis_listener_fn listener,
+    void *userdata, const cordis_event_options_t *options, bool once, cordis_disposer_t *out_disposer) {
+    const char *target = forwarded_event_name(name);
+    if (!target) return events_on_owned(&app->global_events, owner, name, listener, userdata, options, once, out_disposer);
+    if (strcmp(name, "internal/update") == 0) {
+        /* `fiber.on('update')` lives on the fiber emitter, labelled ctx.fiber. */
+        if (options && options->label) {
+            return events_on_owned(&app->global_events, owner, target, listener, userdata, options, once, out_disposer);
+        }
+        {
+            cordis_event_options_t forwarded = options ? *options : (cordis_event_options_t){ false, false, NULL };
+            forwarded.label = app_format(app, "ctx.fiber.on(\"%s\")", target);
+            if (!forwarded.label) return CORDIS_ERR_NOMEM;
+            return events_on_owned(&app->global_events, owner, target, listener, userdata, &forwarded, once, out_disposer);
+        }
+    }
+    return events_on_owned(&app->registry_events, owner, target, listener, userdata, options, once, out_disposer);
 }
 
 int cordis_events_on(cordis_event_emitter_t *emitter, const char *name, cordis_listener_fn listener,
@@ -239,14 +297,12 @@ static int dispatch_simple(cordis_event_emitter_t *emitter, const char *name, co
     cordis_hook_t **hooks;
     size_t count = 0, i;
     bool any_failed = false;
-    char first_error[256];
     int result_code = CORDIS_OK;
     if (out) *out = cordis_null();
     if (!emitter || !emitter->app || !name) return CORDIS_ERR_INVALID;
     if (args && argc == 0) args = NULL;
     hooks = snapshot_hooks(emitter, name, &count, filter, filter_ud);
     if (!hooks) return CORDIS_OK;
-    first_error[0] = '\0';
     for (i = 0; i < count; i++) {
         cordis_hook_t *hook = hooks[i];
         cordis_event_t ev;
@@ -262,11 +318,7 @@ static int dispatch_simple(cordis_event_emitter_t *emitter, const char *name, co
                 result_code = CORDIS_ERR_EVENT;
                 goto done;
             }
-            if (!any_failed) {
-                any_failed = true;
-                strncpy(first_error, ev.error ? ev.error : "listener failed", sizeof(first_error) - 1);
-                first_error[sizeof(first_error) - 1] = '\0';
-            }
+            any_failed = true;
             continue;
         }
         if (mode == DISPATCH_BAIL && value.type != CORDIS_NULL) {
@@ -275,11 +327,8 @@ static int dispatch_simple(cordis_event_emitter_t *emitter, const char *name, co
         }
     }
     if (any_failed) {
-        if (first_error[0]) {
-            app_error(emitter->app, CORDIS_ERR_EVENT, "one or more listeners of event \"%s\" failed: %s", name, first_error);
-        } else {
-            app_error(emitter->app, CORDIS_ERR_EVENT, "one or more listeners of event \"%s\" failed", name);
-        }
+        /* TS throws AggregateError(errors, 'one or more listeners of event "<name>" failed'). */
+        app_error(emitter->app, CORDIS_ERR_EVENT, "one or more listeners of event \"%s\" failed", name);
         result_code = CORDIS_ERR_EVENT;
     }
 done:
@@ -365,8 +414,13 @@ int cordis_events_cascade(cordis_event_emitter_t *emitter, const char *name, con
     size_t count = 0;
     cordis_event_t ev;
     cordis_value_t result;
+    cordis_error_state_t cascade_saved;
     if (out_value) *out_value = cordis_null();
     if (!emitter || !emitter->app || !name) return CORDIS_ERR_INVALID;
+    /* Like an exception thrown inside a cascade in TS, a listener failure aborts the
+       remainder of the chain; the error observed by listeners that ran before it (for
+       example `ctx.error` after an inner `next()`) must not survive the dispatch. */
+    cascade_saved = app_error_save(emitter->app);
     hooks = snapshot_hooks(emitter, name, &count, NULL, NULL);
     memset(&ev, 0, sizeof(ev));
     ev.emitter = emitter;
@@ -387,6 +441,7 @@ int cordis_events_cascade(cordis_event_emitter_t *emitter, const char *name, con
         free(hooks);
         return ev.cascade_err;
     }
+    app_error_restore(emitter->app, cascade_saved);
     if (out_value) *out_value = result;
     free(hooks);
     return CORDIS_OK;

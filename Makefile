@@ -27,10 +27,13 @@ $(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
 $(LIB): $(LIB_OBJECTS)
 	$(AR) rcs $@ $^
 
-test: $(BUILD_DIR)/cordis_tests$(EXEEXT)
-	./$(BUILD_DIR)/cordis_tests$(EXEEXT)
+TEST_SOURCES := $(wildcard tests/*.c)
+TEST_BINS := $(patsubst tests/%.c,$(BUILD_DIR)/%$(EXEEXT),$(TEST_SOURCES))
 
-$(BUILD_DIR)/cordis_tests$(EXEEXT): tests/test_main.c $(LIB) | $(BUILD_DIR)
+test: $(TEST_BINS)
+	@set -e; for t in $(TEST_BINS); do echo "== $$t"; ./$$t; done
+
+$(BUILD_DIR)/%$(EXEEXT): tests/%.c $(LIB) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LIB) -o $@
 
 examples: $(BUILD_DIR)/basic$(EXEEXT)

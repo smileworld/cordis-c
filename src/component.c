@@ -225,6 +225,60 @@ int cordis_registry_on(cordis_ctx_t *ctx, const char *event, cordis_listener_fn 
 }
 
 /* ------------------------------------------------------------------------- */
+/* Registry queries                                                           */
+/* ------------------------------------------------------------------------- */
+
+cordis_runtime_t *cordis_registry_get(const cordis_ctx_t *ctx, const cordis_component_t *component) {
+    cordis_runtime_t *runtime = NULL;
+    if (!ctx || !ctx->app || !component) return NULL;
+    if (registry_resolve(ctx->app, component, NULL, &runtime) != CORDIS_OK) return NULL;
+    return runtime;
+}
+
+bool cordis_registry_has(const cordis_ctx_t *ctx, const cordis_component_t *component) {
+    return cordis_registry_get(ctx, component) != NULL;
+}
+
+size_t cordis_registry_count(const cordis_ctx_t *ctx) {
+    size_t i, count = 0;
+    cordis_app_t *app;
+    if (!ctx || !ctx->app) return 0;
+    app = ctx->app;
+    for (i = 0; i < app->registry.runtime_count; i++) {
+        cordis_runtime_t *runtime = app->registry.runtimes[i];
+        if (runtime && runtime->registered) count++;
+    }
+    return count;
+}
+
+cordis_runtime_t *cordis_registry_at(const cordis_ctx_t *ctx, size_t index) {
+    size_t i, seen = 0;
+    cordis_app_t *app;
+    if (!ctx || !ctx->app) return NULL;
+    app = ctx->app;
+    for (i = 0; i < app->registry.runtime_count; i++) {
+        cordis_runtime_t *runtime = app->registry.runtimes[i];
+        if (!runtime || !runtime->registered) continue;
+        if (seen == index) return runtime;
+        seen++;
+    }
+    return NULL;
+}
+
+const char *cordis_runtime_name(const cordis_runtime_t *runtime) {
+    return runtime ? runtime->name : NULL;
+}
+
+size_t cordis_runtime_fiber_count(const cordis_runtime_t *runtime) {
+    return runtime ? runtime->fiber_count : 0;
+}
+
+cordis_fiber_t *cordis_runtime_fiber(const cordis_runtime_t *runtime, size_t index) {
+    if (!runtime || index >= runtime->fiber_count) return NULL;
+    return runtime->fibers[index];
+}
+
+/* ------------------------------------------------------------------------- */
 /* Replace                                                                    */
 /* ------------------------------------------------------------------------- */
 

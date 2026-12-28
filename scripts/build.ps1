@@ -23,7 +23,8 @@ if (-not $vcvars) { throw "Could not locate vcvars64.bat. Install Visual Studio 
 
 $opt = if ($Configuration -eq "Release") { "/O2" } else { "/Od /Zi" }
 $sources = @("context.c","events.c","fiber.c","service.c","component.c") | ForEach-Object { '"' + (Join-Path $root "src\$_") + '"' }
-$testSource = '"' + (Join-Path $root "tests\test_main.c") + '"'
+$testSources = Get-ChildItem (Join-Path $root "tests") -Filter *.c -ErrorAction SilentlyContinue | Sort-Object Name
+$testNames = @($testSources | ForEach-Object { $_.BaseName })
 $exampleSources = Get-ChildItem (Join-Path $root "examples") -Filter *.c -ErrorAction SilentlyContinue
 
 $commands = @(
@@ -32,8 +33,11 @@ $commands = @(
     "cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I`"$root\include`" /I`"$root\src`" $opt /c $($sources -join ' ')"
 )
 if (-not $NoTests) {
-    $commands += "cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I`"$root\include`" /I`"$root\src`" $opt /c $testSource"
-    $commands += "link /nologo /OUT:cordis_tests.exe context.obj events.obj fiber.obj service.obj component.obj test_main.obj"
+    foreach ($test in $testSources) {
+        $name = $test.BaseName
+        $commands += "cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I`"$root\include`" /I`"$root\src`" $opt /c `"$($test.FullName)`" /Fo$name.obj"
+        $commands += "link /nologo /OUT:$name.exe context.obj events.obj fiber.obj service.obj component.obj $name.obj"
+    }
 }
 foreach ($example in $exampleSources) {
     $name = $example.BaseName
@@ -50,5 +54,11 @@ $batch = Join-Path $build "_build.bat"
 Set-Content -Path $batch -Value ($guarded -join "`r`n") -Encoding ASCII
 & cmd.exe /c $batch
 if ($LASTEXITCODE -ne 0) { Write-Host "Build failed."; exit $LASTEXITCODE }
-if (-not $NoTests) { & (Join-Path $build "cordis_tests.exe"); if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+if (-not $NoTests) {
+    # Run every test binary; a non-zero exit (or crash) fails the build.
+    foreach ($name in $testNames) {
+        & (Join-Path $build "$name.exe")
+        if ($LASTEXITCODE -ne 0) { Write-Host "Test failed: $name (exit $LASTEXITCODE)"; exit $LASTEXITCODE }
+    }
+}
 Write-Host "Build succeeded ($Configuration). Output: $build"

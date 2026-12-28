@@ -510,7 +510,7 @@ static int provide_setup(cordis_ctx_t *ctx, cordis_effect_t *effect, void *userd
     if (!realm) return cordis_ctx_fail(ctx, "cannot resolve service realm");
     existing = store_find(app, realm, binding->name);
     if (existing) {
-        return cordis_ctx_fail(ctx, "service \"%s\" has been registered at %s", binding->name,
+        return cordis_ctx_fail(ctx, "service \"%s\" has been registered at <%s>", binding->name,
             existing->fiber ? cordis_fiber_name(existing->fiber) : "root");
     }
     impl = (cordis_impl_t *)app_calloc(app, 1, sizeof(*impl));
@@ -776,8 +776,16 @@ int cordis_ctx_resolve_intercept_ex(cordis_ctx_t *use_ctx, cordis_ctx_t *def_ctx
     if (!use_ctx || !use_ctx->app || !def_ctx || !name) return CORDIS_ERR_INVALID;
     values = (cordis_value_t *)calloc(cap, sizeof(*values));
     if (!values) return CORDIS_ERR_NOMEM;
-    /* 1. Inject metadata of the admitting fiber (if locate resolves through a fiber binding). */
+    /* 1. Inject metadata of the admitting fiber (if locate resolves through a fiber binding).
+       A fiber that provides the service itself admits through its own provision, which
+       carries no inject metadata (mirrors Service.ts resolveIntercept + locate()). */
     (void)service_get_impl(def_ctx, name, true, &impl, &owner_fiber);
+    if (owner_fiber && impl) {
+        size_t p;
+        for (p = 0; p < owner_fiber->provision_count; p++) {
+            if (owner_fiber->provisions[p].impl == impl) { owner_fiber = NULL; break; }
+        }
+    }
     if (owner_fiber) {
         size_t k;
         for (k = 0; k < owner_fiber->inject_count; k++) {

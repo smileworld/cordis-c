@@ -218,7 +218,7 @@ bool ctx_set_own_property(cordis_ctx_t *ctx, const char *name, cordis_value_t va
         }
         cur = cur->parent;
     }
-    if (!ctx->parent) {
+    {
         cordis_prop_t *next = (cordis_prop_t *)app_grow(ctx->app, ctx->props, ctx->prop_count,
             ctx->prop_count + 1, sizeof(*next));
         if (!next) return false;
@@ -228,7 +228,6 @@ bool ctx_set_own_property(cordis_ctx_t *ctx, const char *name, cordis_value_t va
         ctx->prop_count++;
         return true;
     }
-    return false;
 }
 
 cordis_ctx_t *cordis_ctx_new(void) {
@@ -454,8 +453,81 @@ int cordis_ctx_fail(cordis_ctx_t *ctx, const char *fmt, ...) {
 /* Context convenience wrappers                                               */
 /* ------------------------------------------------------------------------- */
 
+/* Service registry get/set cascade (services._events in TS): listeners wrap the
+   terminal access. Arguments follow the C convention:
+     "get": [ctx pointer, name string]
+     "set": [ctx pointer, name string, value]
+   and `next` is `cordis_event_next`. Like the TS proxy traps, the cascade only
+   runs for contexts attached to a component fiber (root / fiber-less contexts keep
+   the unchecked root access), and excludes own properties and accessors. */
+
+typedef struct get_terminal_ctx {
+    cordis_ctx_t *ctx;
+    const char *name;
+    cordis_value_t value;
+    int rc;
+    cordis_error_state_t err;
+} get_terminal_ctx_t;
+
+static cordis_value_t get_terminal(const cordis_value_t *args, size_t argc, void *userdata) {
+    get_terminal_ctx_t *term = (get_terminal_ctx_t *)userdata;
+    (void)args; (void)argc;
+    term->value = cordis_null();
+    term->rc = service_ctx_get(term->ctx, term->name, &term->value, true);
+    term->err = app_error_save(term->ctx->app);
+    return term->rc == CORDIS_OK ? term->value : cordis_null();
+}
+
+typedef struct set_terminal_ctx {
+    cordis_ctx_t *ctx;
+    const char *name;
+    cordis_value_t value;
+    int rc;
+    bool called;
+    cordis_error_state_t err;
+} set_terminal_ctx_t;
+
+static cordis_value_t set_terminal(const cordis_value_t *args, size_t argc, void *userdata) {
+    set_terminal_ctx_t *term = (set_terminal_ctx_t *)userdata;
+    (void)args; (void)argc;
+    term->called = true;
+    term->rc = service_ctx_set(term->ctx, term->name, term->value);
+    term->err = app_error_save(term->ctx->app);
+    return cordis_bool(term->rc == CORDIS_OK);
+}
+
 int cordis_ctx_get(cordis_ctx_t *ctx, const char *name, cordis_value_t *out_value) {
-    return service_ctx_get(ctx, name, out_value, true);
+    cordis_prop_def_t *def;
+    cordis_value_t own;
+    cordis_fiber_t *fiber;
+    if (out_value) *out_value = cordis_null();
+    if (!ctx || !ctx->app || !name) return CORDIS_ERR_INVALID;
+    fiber = ctx->fiber;
+    if (!fiber || !fiber->runtime) return service_ctx_get(ctx, name, out_value, true);
+    if (ctx_own_property(ctx, name, &own)) {
+        if (out_value) *out_value = own;
+        return CORDIS_OK;
+    }
+    def = app_find_property(ctx->app, name);
+    if (def && def->kind == CORDIS_PROP_ACCESSOR) return service_ctx_get(ctx, name, out_value, true);
+    {
+        get_terminal_ctx_t term;
+        cordis_value_t args[2], result = cordis_null();
+        int rc;
+        term.ctx = ctx;
+        term.name = name;
+        term.rc = CORDIS_OK;
+        term.value = cordis_null();
+        args[0] = cordis_ptr(ctx);
+        args[1] = cordis_string(name);
+        rc = cordis_events_cascade(&ctx->app->registry_events, "get", args, 2, get_terminal, &term, &result);
+        if (rc != CORDIS_OK) return rc;
+        if (term.rc != CORDIS_OK) { app_error_restore(ctx->app, term.err); return term.rc; }
+        /* Like the TS proxy get trap, the value returned through the cascade wins:
+           a short-circuiting listener replaces it, a wrapping listener transforms it. */
+        if (out_value) *out_value = result;
+        return CORDIS_OK;
+    }
 }
 
 int cordis_ctx_get_unchecked(cordis_ctx_t *ctx, const char *name, cordis_value_t *out_value) {
@@ -463,19 +535,53 @@ int cordis_ctx_get_unchecked(cordis_ctx_t *ctx, const char *name, cordis_value_t
 }
 
 int cordis_ctx_set(cordis_ctx_t *ctx, const char *name, cordis_value_t value) {
-    return service_ctx_set(ctx, name, value);
+    cordis_prop_def_t *def;
+    cordis_value_t own;
+    cordis_fiber_t *fiber;
+    if (!ctx || !ctx->app || !name) return CORDIS_ERR_INVALID;
+    fiber = ctx->fiber;
+    if (!fiber || !fiber->runtime) return service_ctx_set(ctx, name, value);
+    if (ctx_own_property(ctx, name, &own)) return service_ctx_set(ctx, name, value);
+    def = app_find_property(ctx->app, name);
+    /* Unknown properties and accessors do not enter the set cascade in TS. */
+    if (!def || def->kind == CORDIS_PROP_ACCESSOR) return service_ctx_set(ctx, name, value);
+    {
+        set_terminal_ctx_t term;
+        cordis_value_t args[3], result = cordis_null();
+        int rc;
+        term.ctx = ctx;
+        term.name = name;
+        term.value = value;
+        term.rc = CORDIS_OK;
+        term.called = false;
+        args[0] = cordis_ptr(ctx);
+        args[1] = cordis_string(name);
+        args[2] = value;
+        rc = cordis_events_cascade(&ctx->app->registry_events, "set", args, 3, set_terminal, &term, &result);
+        if (rc != CORDIS_OK) return rc;
+        if (term.called) {
+            if (term.rc != CORDIS_OK) app_error_restore(ctx->app, term.err);
+            return term.rc;
+        }
+        /* A short-circuiting listener returns a boolean like the TS proxy set trap. */
+        if (result.type == CORDIS_BOOL && !result.as.b) {
+            app_error(ctx->app, CORDIS_ERR_ACCESS, "cannot set property \"%s\"", name);
+            return CORDIS_ERR_ACCESS;
+        }
+        return CORDIS_OK;
+    }
 }
 
 int cordis_ctx_on(cordis_ctx_t *ctx, const char *name, cordis_listener_fn listener, void *userdata,
     const cordis_event_options_t *options, cordis_disposer_t *out_disposer) {
     if (!ctx || !ctx->app) return CORDIS_ERR_INVALID;
-    return events_on_owned(&ctx->app->global_events, ctx, name, listener, userdata, options, false, out_disposer);
+    return events_forward_on(ctx->app, ctx, name, listener, userdata, options, false, out_disposer);
 }
 
 int cordis_ctx_once(cordis_ctx_t *ctx, const char *name, cordis_listener_fn listener, void *userdata,
     const cordis_event_options_t *options, cordis_disposer_t *out_disposer) {
     if (!ctx || !ctx->app) return CORDIS_ERR_INVALID;
-    return events_on_owned(&ctx->app->global_events, ctx, name, listener, userdata, options, true, out_disposer);
+    return events_forward_on(ctx->app, ctx, name, listener, userdata, options, true, out_disposer);
 }
 
 int cordis_ctx_emit(cordis_ctx_t *ctx, const char *name, const cordis_value_t *args, size_t argc) {

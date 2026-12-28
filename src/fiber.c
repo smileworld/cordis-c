@@ -184,6 +184,30 @@ int cordis_effect_add(cordis_effect_t *effect, cordis_cleanup_t cleanup) {
 
 bool cordis_effect_is_disposed(const cordis_effect_t *effect) { return !effect || effect->disposed; }
 
+const char *cordis_effect_label(const cordis_effect_t *effect) { return effect ? effect->label : NULL; }
+
+int cordis_effect_leak(cordis_fiber_t *fiber, const cordis_disposer_t *disposer) {
+    size_t i;
+    if (!fiber || !disposer || !disposer->data) return CORDIS_ERR_INVALID;
+    for (i = 0; i < fiber->effect_count; i++) {
+        cordis_effect_t *effect = fiber->effects[i];
+        if (effect && effect->disposer.data == disposer->data && effect->disposer.fn == effect_disposer_fn) {
+            fiber_remove_effect(fiber, effect);
+            return CORDIS_OK;
+        }
+    }
+    return CORDIS_ERR_NOT_FOUND;
+}
+
+size_t cordis_fiber_effect_count(const cordis_fiber_t *fiber) { return fiber ? fiber->effect_count : 0; }
+
+cordis_effect_t *cordis_fiber_effect(const cordis_fiber_t *fiber, size_t index) {
+    if (!fiber || index >= fiber->effect_count) return NULL;
+    return fiber->effects[index];
+}
+
+cordis_runtime_t *cordis_fiber_runtime(const cordis_fiber_t *fiber) { return fiber ? fiber->runtime : NULL; }
+
 int cordis_effect(cordis_ctx_t *ctx, cordis_effect_setup_fn setup, void *userdata, const char *label,
     cordis_disposer_t *out_disposer) {
     cordis_app_t *app;

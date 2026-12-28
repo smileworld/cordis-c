@@ -311,8 +311,8 @@ static void test_events_emit_bail_and_once(void) {
     CHECK_RC(cordis_ctx_on(root, "fail", listener_after_fail, &state.log, NULL, NULL));
     CHECK_INT(cordis_ctx_emit(root, "fail", NULL, 0), CORDIS_ERR_EVENT);
     CHECK_INT(state.log.count, 2);
-    CHECK_STR_HAS(cordis_ctx_error(root), "one or more listeners of event \"fail\" failed");
-    CHECK_STR_HAS(cordis_ctx_error(root), "listener exploded");
+    /* TS aggregates errors as AggregateError('one or more listeners of event "fail" failed'). */
+    CHECK_STR(cordis_ctx_error(root), "one or more listeners of event \"fail\" failed");
     /* async aliases are synchronous */
     CHECK_INT(cordis_ctx_emit_async(root, "fail", NULL, 0), CORDIS_ERR_EVENT);
     CHECK_INT(cordis_ctx_bail_async(root, "fail", NULL, 0, &out), CORDIS_ERR_EVENT);
@@ -1185,7 +1185,7 @@ static void test_services_and_di(void) {
 
     /* A second provision of the same name in the same realm fails and keeps the first. */
     CHECK_INT(cordis_ctx_provide(root, "svc", cordis_int(2), NULL, NULL, NULL), CORDIS_ERR_EFFECT);
-    CHECK_STR_HAS(cordis_ctx_error(root), "service \"svc\" has been registered at provider");
+    CHECK_STR_HAS(cordis_ctx_error(root), "service \"svc\" has been registered at <provider>");
     CHECK_RC(cordis_ctx_get(root, "svc", &value));
     CHECK_INT(((di_data_t *)value.as.p)->number, 11);
 
@@ -1247,7 +1247,7 @@ static void test_services_and_di(void) {
     CHECK_RC(cordis_ctx_get(root, "manual", &value));
     CHECK_INT(value.as.i, 5);
     CHECK_INT(cordis_ctx_provide(root, "manual", cordis_int(6), NULL, NULL, NULL), CORDIS_ERR_EFFECT);
-    CHECK_STR_HAS(cordis_ctx_error(root), "has been registered at root");
+    CHECK_STR_HAS(cordis_ctx_error(root), "has been registered at <root>");
 
     /* Checked access to a sibling's provision without inject is denied; unchecked is not. */
     memset(&read_log, 0, sizeof(read_log));

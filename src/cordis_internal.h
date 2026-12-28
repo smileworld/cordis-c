@@ -278,6 +278,8 @@ int events_on_owned(cordis_event_emitter_t *emitter, cordis_ctx_t *owner, const 
     cordis_disposer_t *out_disposer);
 int events_emit_internal(cordis_event_emitter_t *emitter, const char *name, const cordis_value_t *args,
     size_t argc, cordis_event_filter_fn filter, void *filter_ud);
+int events_forward_on(cordis_app_t *app, cordis_ctx_t *owner, const char *name, cordis_listener_fn listener,
+    void *userdata, const cordis_event_options_t *options, bool once, cordis_disposer_t *out_disposer);
 
 /* ---- fiber helpers (fiber.c) ---- */
 void fiber_set_state(cordis_fiber_t *fiber, cordis_fiber_state_t state);
